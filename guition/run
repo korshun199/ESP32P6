@@ -14,6 +14,8 @@ case "${1:-}" in
     c++ -std=c++17 -O2 -Wall -Wextra -Werror -I scope/main generator/check_uart_fixture.cpp .work/uart_decode.o -o .work/check_uart_fixture
     .work/check_uart_fixture
     .work/check_fixture
+    cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main scope/test_usb_tx.c -o .work/test_usb_tx
+    .work/test_usb_tx
     cmake -S scope/preview -B .work/preview -G Ninja
     cmake --build .work/preview --parallel 6
     mkdir -p .work/screens

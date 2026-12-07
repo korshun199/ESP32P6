@@ -12,6 +12,32 @@ typedef struct {
 
 typedef enum { LIVE_OK, LIVE_FORMAT, LIVE_WRITE, LIVE_BODY_DRAIN, LIVE_END_WRITE, LIVE_END_DRAIN } live_result_t;
 
+typedef struct {
+    checked_usb_t sink;
+    size_t accepted, requested, returned;
+} usb_tx_probe_t;
+
+static inline size_t usb_tx_probe_put(void *ctx,const void *data,size_t bytes)
+{
+    usb_tx_probe_t *p=ctx;
+    p->requested=bytes;
+    p->returned=p->sink.put(p->sink.ctx,data,bytes);
+    if(p->returned<=bytes) p->accepted+=p->returned;
+    return p->returned;
+}
+
+static inline bool usb_tx_probe_drain(void *ctx)
+{
+    usb_tx_probe_t *p=ctx;
+    return p->sink.drain(p->sink.ctx);
+}
+
+static inline checked_usb_t usb_tx_probe_io(usb_tx_probe_t *p)
+{
+    return (checked_usb_t){p,usb_tx_probe_put,usb_tx_probe_drain};
+}
+
+
 /* A terminator is queued only when the complete body has drained. If the
  * last drain fails, some or all of the terminator may already be on the wire;
  * the instrument reports the failure and only the host can validate receipt. */

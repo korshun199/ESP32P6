@@ -19,7 +19,6 @@
 #include "ab_wire.h"
 #include "ab_cmd.h"
 #include "wide_usb.h"
-#include <stdatomic.h>
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
@@ -45,7 +44,22 @@ static const unsigned vdiv[] = {500,1000,2000,5000};
 static TaskHandle_t tx_task;
 #if CONFIG_SCOPE_JP1_BENCH
 static QueueHandle_t logic_queue;
-static _Atomic unsigned live_state;
+typedef struct { unsigned state,action,accepted,requested,returned,ms; } live_status_t;
+static live_status_t live_status;
+static portMUX_TYPE live_status_lock=portMUX_INITIALIZER_UNLOCKED;
+static void live_publish(live_status_t value)
+{
+    portENTER_CRITICAL(&live_status_lock);
+    live_status=value;
+    portEXIT_CRITICAL(&live_status_lock);
+}
+static live_status_t live_snapshot(void)
+{
+    portENTER_CRITICAL(&live_status_lock);
+    const live_status_t value=live_status;
+    portEXIT_CRITICAL(&live_status_lock);
+    return value;
+}
 enum { LS_IDLE, LS_RUNNING, LS_CAPTURE, LS_NO_DRIVER, LS_DONE, LS_OUTPUT_BASE };
 _Static_assert((int)JP1_LOGIC_WIDE_COUNT == (int)LOGIC_VIEW_SAMPLES, "logic frame size");
 _Static_assert((int)JP1_LOGIC_NOMINAL_RATE_HZ == (int)LOGIC_VIEW_NOMINAL_RATE, "logic frame rate");
@@ -407,7 +421,8 @@ static void logic_tick(lv_timer_t *timer)
 #if !defined(SCOPE_PREVIEW) && CONFIG_SCOPE_JP1_BENCH
     if(logic_queue && xQueueReceive(logic_queue,&logic_received,0)==pdTRUE) logic_finished();
     static unsigned shown;
-    const unsigned state=atomic_load(&live_state);
+    const live_status_t status=live_snapshot();
+    const unsigned state=status.state;
     if(state!=shown) {
         shown=state;
         switch(state&255u) {
@@ -416,7 +431,14 @@ static void logic_tick(lv_timer_t *timer)
         case LS_CAPTURE: lv_label_set_text(export_lbl,"D0/D1: capture failed");break;
         case LS_NO_DRIVER: lv_label_set_text(export_lbl,"D0/D1: USB driver unavailable");break;
         case LS_DONE: lv_label_set_text(export_lbl,"D0/D1: sent to USB; check laptop receipt");break;
-        default: lv_label_set_text_fmt(export_lbl,"D0/D1: USB send error %u",(state&255u)-LS_OUTPUT_BASE);break;
+        default: {
+            const unsigned stage=(state&255u)-LS_OUTPUT_BASE;
+            const char *name=stage==LIVE_WRITE?"write":stage==LIVE_BODY_DRAIN?"drain":
+                stage==LIVE_END_WRITE?"end write":stage==LIVE_END_DRAIN?"end drain":"format";
+            lv_label_set_text_fmt(export_lbl,"%s %s: %u B queued, last %u/%u B, %u ms",
+                status.action==10?"WIDE":"SHORT",name,status.accepted,status.returned,status.requested,status.ms);
+            break;
+        }
         }
     }
 #endif
@@ -556,38 +578,46 @@ static void tx_run(void *arg)
             _Static_assert((int)JP1_LOGIC_WIDE_COUNT==(int)WIDE_COUNT &&
                            (int)JP1_LOGIC_NOMINAL_RATE_HZ==(int)LOGIC_VIEW_NOMINAL_RATE, "matching wide timebase");
             const unsigned tag=seq<<8;
-            atomic_store(&live_state,tag|LS_RUNNING);
+            live_publish((live_status_t){.state=tag|LS_RUNNING,.action=action});
             if(!usb_serial_jtag_is_driver_installed()) {
-                atomic_store(&live_state,tag|LS_NO_DRIVER);
+                live_publish((live_status_t){.state=tag|LS_NO_DRIVER,.action=action});
                 continue;
             }
             // Same worker and scratch buffer as screen capture; no queued display frame is modified.
             if(scope_jp1_capture_wide(captured.raw)!=ESP_OK) {
-                atomic_store(&live_state,tag|LS_CAPTURE);
+                live_publish((live_status_t){.state=tag|LS_CAPTURE,.action=action});
                 continue;
             }
-            int64_t deadline=esp_timer_get_time()+2500000;
-            const checked_usb_t writer={&deadline,live_put,live_drain};
+            const int64_t start=esp_timer_get_time();
+            int64_t deadline=start+2500000;
+            usb_tx_probe_t probe={.sink={&deadline,live_put,live_drain}};
+            const checked_usb_t writer=usb_tx_probe_io(&probe);
             const live_result_t result=checked_wide_frame(writer,boot,seq,captured.raw,WIDE_BYTES);
-            atomic_store(&live_state,tag|(result==LIVE_OK?LS_DONE:LS_OUTPUT_BASE+result));
+            live_publish((live_status_t){tag|(result==LIVE_OK?LS_DONE:LS_OUTPUT_BASE+result),action,
+                (unsigned)probe.accepted,(unsigned)probe.requested,(unsigned)probe.returned,
+                (unsigned)((esp_timer_get_time()-start)/1000)});
         }
         if(action==4 || action==9) {
             static uint8_t digital[JP1_LOGIC_COUNT];
             const unsigned tag=seq<<8;
-            atomic_store(&live_state,tag|LS_RUNNING);
+            live_publish((live_status_t){.state=tag|LS_RUNNING,.action=action});
             if(!usb_serial_jtag_is_driver_installed()) {
-                atomic_store(&live_state,tag|LS_NO_DRIVER);
+                live_publish((live_status_t){.state=tag|LS_NO_DRIVER,.action=action});
                 continue;
             }
             if(scope_jp1_capture_logic(digital)!=ESP_OK) {
-                atomic_store(&live_state,tag|LS_CAPTURE);
+                live_publish((live_status_t){.state=tag|LS_CAPTURE,.action=action});
                 continue;
             }
-            int64_t deadline=esp_timer_get_time()+2500000;
-            const checked_usb_t writer={&deadline,live_put,live_drain};
+            const int64_t start=esp_timer_get_time();
+            int64_t deadline=start+2500000;
+            usb_tx_probe_t probe={.sink={&deadline,live_put,live_drain}};
+            const checked_usb_t writer=usb_tx_probe_io(&probe);
             const live_result_t result=checked_live_frame(writer,boot,seq,JP1_LOGIC_NOMINAL_RATE_HZ,
                                                            digital,JP1_LOGIC_COUNT);
-            atomic_store(&live_state,tag|(result==LIVE_OK?LS_DONE:LS_OUTPUT_BASE+result));
+            live_publish((live_status_t){tag|(result==LIVE_OK?LS_DONE:LS_OUTPUT_BASE+result),action,
+                (unsigned)probe.accepted,(unsigned)probe.requested,(unsigned)probe.returned,
+                (unsigned)((esp_timer_get_time()-start)/1000)});
         }
 #endif
     }
