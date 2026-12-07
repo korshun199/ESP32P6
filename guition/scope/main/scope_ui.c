@@ -1,5 +1,6 @@
 #include <string.h>
 #include "i2c_decode.h"
+#include "uart_decode.h"
 #include "scope_ui.h"
 #include "menu_art.h"
 #include "scope_sim.h"
@@ -187,7 +188,9 @@ static const unsigned logic_divs[]={10,20,50,100,200,500,1000,2000,3000,5000};
 enum { LOGIC_DEFAULT_SCALE=5 };
 #define LOGIC_TIME_COUNT (sizeof logic_divs / sizeof *logic_divs)
 static unsigned lscale_index=LOGIC_DEFAULT_SCALE;
-static bool logic_i2c=false;
+static bool logic_i2c=false, logic_uart=false;
+static unsigned logic_uart_lane;
+static lv_obj_t *luart_toggle;
 static bool logic_i2c_swap=false; /* Session only; default is D0=SCL. */
 static lv_obj_t *li2c_toggle,*li2c_map,*li2c_result;
 /* First events only: keep waveform and controls visible on the same screen. */
@@ -212,6 +215,24 @@ static void i2c_summary(void *arg,i2c_event e)
     const size_t len=strlen(token);
     if(l->used+len>68) {l->more=true;memcpy(l->line+l->used," ...",5);return;}
     memcpy(l->line+l->used,token,len+1);l->used+=len;
+}
+
+static bool uart_summary(void *arg, uart_event e)
+{
+    i2c_line_t *l=arg;
+    char token[12];
+    if(e.kind==UART_FRAME_ERROR) strcpy(token," [STOP?]");
+    else if(e.kind==UART_PARTIAL) strcpy(token," [CUT]");
+    else if(e.value=='\r') strcpy(token,"\\r");
+    else if(e.value=='\n') strcpy(token,"\\n");
+    else if(e.value=='\\') strcpy(token,"\\\\");
+    else if(e.value>=0x20 && e.value<=0x7e) {token[0]=(char)e.value;token[1]=0;}
+    else snprintf(token,sizeof token,"<%02X>",(unsigned)e.value);
+    const size_t len=strlen(token);
+    if(l->used+len>68) {memcpy(l->line+l->used," ...",5);return false;}
+    memcpy(l->line+l->used,token,len+1);l->used+=len;
+    ++l->events;
+    return true;
 }
 
 typedef struct { int error; unsigned count; uint8_t raw[LOGIC_VIEW_SAMPLES/4]; } logic_frame_t;
@@ -273,13 +294,17 @@ static void logic_render(void)
     }
     lv_label_set_text(li2c_toggle,logic_i2c?"I2C ON":"I2C OFF");
     button_active(lv_obj_get_parent(li2c_toggle),logic_i2c);
+    lv_label_set_text(luart_toggle,logic_uart?"UART ON":"UART OFF");
+    button_active(lv_obj_get_parent(luart_toggle),logic_uart);
+    const bool decoding=logic_i2c||logic_uart;
     lv_obj_t *map_button=lv_obj_get_parent(li2c_map);
-    if(logic_i2c==lv_obj_has_state(map_button,LV_STATE_DISABLED)) {
-        if(logic_i2c) lv_obj_remove_state(map_button,LV_STATE_DISABLED);
+    if(decoding==lv_obj_has_state(map_button,LV_STATE_DISABLED)) {
+        if(decoding) lv_obj_remove_state(map_button,LV_STATE_DISABLED);
         else lv_obj_add_state(map_button,LV_STATE_DISABLED);
     }
     const unsigned scl=logic_i2c_swap?1:0, sda=scl^1u;
-    lv_label_set_text(li2c_map,logic_i2c_swap?"SCL: D1":"SCL: D0");
+    lv_label_set_text(li2c_map,logic_uart?(logic_uart_lane?"RX: D1":"RX: D0"):
+                      (logic_i2c_swap?"SCL: D1":"SCL: D0"));
     if(logic_i2c) {
         i2c_line_t summary={0};
         summary.used=(size_t)snprintf(summary.line,sizeof summary.line,"I2C D%u=SCL D%u=SDA:",scl,sda);
@@ -290,6 +315,15 @@ static void logic_render(void)
         }
         if(!summary.events)
             snprintf(summary.line+summary.used,sizeof summary.line-summary.used,"%s",valid?" no START":" waiting");
+        lv_label_set_text(li2c_result,summary.line);
+        lv_obj_remove_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
+    }else if(logic_uart){
+        i2c_line_t summary={0};
+        summary.used=(size_t)snprintf(summary.line,sizeof summary.line,"UART 115200 8N1 D%u: ",logic_uart_lane);
+        if(valid)
+            scope_uart_decode(logic_frame.raw,logic_frame.count,logic_uart_lane,LOGIC_VIEW_NOMINAL_RATE,uart_summary,&summary);
+        if(!summary.events)
+            snprintf(summary.line+summary.used,sizeof summary.line-summary.used,"%s",valid?"no synced bytes":"waiting");
         lv_label_set_text(li2c_result,summary.line);
         lv_obj_remove_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
     }else lv_obj_add_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
@@ -360,8 +394,9 @@ static void logic_controls(lv_event_t *e)
         else logic_request();
         break;
     case 4: logic_trigger=!logic_trigger;break;
-    case 5: logic_i2c=!logic_i2c;break;
-    case 6: if(logic_i2c) logic_i2c_swap=!logic_i2c_swap;break;
+    case 5: logic_i2c=!logic_i2c;if(logic_i2c) logic_uart=false;break;
+    case 6: if(logic_uart) logic_uart_lane^=1u;else if(logic_i2c) logic_i2c_swap=!logic_i2c_swap;break;
+    case 7: logic_uart=!logic_uart;if(logic_uart) logic_i2c=false;break;
     }
     logic_render();
 }
@@ -638,11 +673,13 @@ static void logic_screen(void)
 {
     lv_obj_t *s=screens[LOGIC];
     button(s,6,9,98,37,"BACK",nav,SCOPE);
-    lv_obj_set_pos(label(s,"DIGITAL JP1",0x8bf742),120,17);
-    lscale=label(s,"",0xe4f6ff);lv_obj_set_pos(lscale,267,17);
-    lv_obj_t *i2cbtn=button(s,390,9,100,37,NULL,logic_controls,5);
+    lv_obj_set_pos(label(s,"DIGITAL",0x8bf742),112,17);
+    lscale=label(s,"",0xe4f6ff);lv_obj_set_pos(lscale,213,17);
+    lv_obj_t *i2cbtn=button(s,334,9,100,37,NULL,logic_controls,5);
     li2c_toggle=label(i2cbtn,"",0xffffff);lv_obj_center(li2c_toggle);
-    lv_obj_t *mapbtn=button(s,499,9,159,37,NULL,logic_controls,6);
+    lv_obj_t *uartbtn=button(s,442,9,111,37,NULL,logic_controls,7);
+    luart_toggle=label(uartbtn,"",0xffffff);lv_obj_center(luart_toggle);
+    lv_obj_t *mapbtn=button(s,561,9,99,37,NULL,logic_controls,6);
     button_style(mapbtn,LV_STATE_DISABLED,0x151f2b,0x263545);
     li2c_map=label(mapbtn,"",0xffffff);lv_obj_center(li2c_map);
     lv_obj_add_flag(mapbtn,LV_OBJ_FLAG_STATE_TRICKLE);

@@ -85,14 +85,14 @@ static const char *result(lv_obj_t *screen)
         lv_obj_t *o=lv_obj_get_child(screen,(int32_t)i);
         if(lv_obj_check_type(o,&lv_label_class)&&!lv_obj_has_flag(o,LV_OBJ_FLAG_HIDDEN)){
             const char *s=lv_label_get_text(o);
-            if(!strncmp(s,"I2C D",5))return s;
+            if(!strncmp(s,"I2C D",5)||!strncmp(s,"UART 115200 ",12))return s;
         }
     }
     return "";
 }
 static void check_mapping(lv_display_t *d,lv_obj_t *logic,lv_obj_t *footer)
 {
-    lv_obj_t *map=lv_obj_get_child(logic,4);
+    lv_obj_t *map=lv_obj_get_child(logic,5);
     lv_obj_t *scale=lv_obj_get_child(logic,2);
     lv_obj_update_layout(logic);
     lv_area_t a,b; lv_obj_get_coords(scale,&a); lv_obj_get_coords(lv_obj_get_child(logic,3),&b);
@@ -106,22 +106,66 @@ static void check_mapping(lv_display_t *d,lv_obj_t *logic,lv_obj_t *footer)
     capture_fixture(true);
     assert(!strstr(result(logic),known));
     const unsigned requests=scope_ui_preview_requests();
-    touch(570,26,true);color(d,505,15,0x385979);
-    touch(570,26,false);color(d,505,15,0x263545);
+    touch(600,26,true);color(d,567,15,0x385979);
+    touch(600,26,false);color(d,567,15,0x263545);
     caption(map,"SCL: D1");
     assert(strstr(result(logic),"D1=SCL D0=SDA:")&&strstr(result(logic),known));
     assert(scope_ui_preview_requests()==requests);
     caption(lv_obj_get_child(footer,2),"HOLD");
-    caption(lv_obj_get_child(logic,5),"TRIG D0 +");
+    caption(lv_obj_get_child(logic,6),"TRIG D0 +");
     save(d,"digital-scl-d1.ppm");
-    click(440,26);
+    click(390,26);
     assert(lv_obj_has_state(map,LV_STATE_DISABLED)&&!*result(logic));
-    click(570,26);caption(map,"SCL: D1");
-    click(440,26);assert(strstr(result(logic),known));
-    click(570,26);caption(map,"SCL: D0");assert(!strstr(result(logic),known));
+    click(600,26);caption(map,"SCL: D1");
+    click(390,26);assert(strstr(result(logic),known));
+    click(600,26);caption(map,"SCL: D0");assert(!strstr(result(logic),known));
     capture_fixture(false);assert(strstr(result(logic),known));
     save(d,"digital-scl-d0.ppm");
     puts("PASS: I2C fixture through actual widget in both channel orders; HOLD retains frame; disabled mapping does not change it");
+}
+
+
+static void test_uart_screen(lv_display_t *d,lv_obj_t *logic,lv_obj_t *footer)
+{
+    lv_obj_t *map=lv_obj_get_child(logic,5);
+    click(500,26);
+    for(unsigned i=0;i<12;i++)click(100,445);
+    for(unsigned i=0;i<10;i++){
+        lv_obj_update_layout(logic);
+        lv_area_t a,b;
+        lv_obj_get_coords(lv_obj_get_child(logic,2),&a);
+        lv_obj_get_coords(lv_obj_get_child(logic,3),&b);
+        assert(a.x2<b.x1);
+        click(290,445);
+    }
+    caption(lv_obj_get_child(logic,3),"I2C OFF");
+    caption(lv_obj_get_child(logic,4),"UART ON");
+    caption(map,"RX: D0");
+    color(d,448,15,0x235c55);
+    sample_count=0;lane_swap=true; /* Put the UART on D1, leave D0 idle. */
+    samples(1,1,100);
+    const unsigned message[]={ 'G','U','I','T','I','O','N',' ','U','A','R','T',' ','O','K','\r','\n',0xa5 };
+    unsigned slot=0;
+    for(unsigned j=0;j<sizeof message/sizeof *message;j++)
+        for(unsigned bit=0;bit<10;bit++,slot++){
+            const unsigned v=bit==0?0:bit==9?1:(message[j]>>(bit-1))&1u;
+            const unsigned dt=(slot+1)*1000000u/115200u-slot*1000000u/115200u;
+            samples(v,1,dt);
+        }
+    samples(1,1,100);
+    click(695,445);scope_ui_preview_logic(sample,sample_count);
+    assert(strstr(result(logic),"D0: no synced bytes"));
+    const unsigned requests=scope_ui_preview_requests();
+    click(601,26);caption(map,"RX: D1");
+    assert(!strcmp(result(logic),"UART 115200 8N1 D1: GUITION UART OK\\r\\n<A5>"));
+    assert(scope_ui_preview_requests()==requests);
+    caption(lv_obj_get_child(footer,2),"HOLD");
+    save(d,"digital-uart.ppm");
+    click(390,26);
+    caption(lv_obj_get_child(logic,4),"UART OFF");
+    caption(map,"SCL: D0");
+    capture_fixture(false);assert(strstr(result(logic),known));
+    puts("PASS: UART display on D1, channel change on the held frame, text/hex, I2C restoration");
 }
 
 int main(void)
@@ -157,13 +201,13 @@ int main(void)
     lv_obj_t *logic=lv_screen_active();
     assert(logic!=scope && logic!=home);
     footer=lv_obj_get_child(logic,-1);
-    color(d,396,15,base); color(d,673,15,active); color(d,412,425,active);
+    color(d,340,15,base); color(d,673,15,active); color(d,412,425,active);
     caption(lv_obj_get_child(footer,2),"RUN");
-    touch(440,26,true); color(d,396,15,down);
-    touch(440,26,false); color(d,396,15,active);
-    touch(440,26,true); color(d,396,15,down);
-    touch(440,26,false); color(d,396,15,base);
-    click(440,26); color(d,396,15,active);
+    touch(390,26,true); color(d,340,15,down);
+    touch(390,26,false); color(d,340,15,active);
+    touch(390,26,true); color(d,340,15,down);
+    touch(390,26,false); color(d,340,15,base);
+    click(390,26); color(d,340,15,active);
     click(730,26); color(d,673,15,base);
     click(730,26); color(d,673,15,active);
     touch(100,445,true); color(d,16,425,down);
@@ -175,6 +219,7 @@ int main(void)
     caption(lv_obj_get_child(footer,2),"RUN");
     save(d,"digital-active.ppm");
     check_mapping(d,logic,footer);
+    test_uart_screen(d,logic,footer);
     click(40,26);
     assert(lv_screen_active()==scope);
     click(40,26);

@@ -4,7 +4,7 @@ set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE PATH "" FOR
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(../components/lvgl lvgl)
-add_executable(scope_preview render.c ../main/scope_ui.c ../main/scope_sim.c ../main/menu_art.c ../main/i2c_decode.c)
+add_executable(scope_preview render.c ../main/scope_ui.c ../main/scope_sim.c ../main/menu_art.c ../main/i2c_decode.c ../main/uart_decode.c)
 target_compile_definitions(scope_preview PRIVATE SCOPE_PREVIEW=1)
 target_include_directories(scope_preview PRIVATE ../main)
 target_link_libraries(scope_preview PRIVATE lvgl m)

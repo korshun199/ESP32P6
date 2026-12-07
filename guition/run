@@ -8,6 +8,11 @@ case "${1:-}" in
     cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main scope/test_i2c.c .work/i2c_decode.o -o .work/test_i2c
     c++ -std=c++17 -O2 -Wall -Wextra -Werror -I scope/main generator/check_fixture.cpp .work/i2c_decode.o -o .work/check_fixture
     .work/test_i2c
+    cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main scope/test_uart.c scope/main/uart_decode.c -o .work/test_uart
+    .work/test_uart
+    cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main -c scope/main/uart_decode.c -o .work/uart_decode.o
+    c++ -std=c++17 -O2 -Wall -Wextra -Werror -I scope/main generator/check_uart_fixture.cpp .work/uart_decode.o -o .work/check_uart_fixture
+    .work/check_uart_fixture
     .work/check_fixture
     cmake -S scope/preview -B .work/preview -G Ninja
     cmake --build .work/preview --parallel 6
