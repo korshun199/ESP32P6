@@ -85,7 +85,7 @@ static const char *result(lv_obj_t *screen)
         lv_obj_t *o=lv_obj_get_child(screen,(int32_t)i);
         if(lv_obj_check_type(o,&lv_label_class)&&!lv_obj_has_flag(o,LV_OBJ_FLAG_HIDDEN)){
             const char *s=lv_label_get_text(o);
-            if(!strncmp(s,"I2C D",5)||!strncmp(s,"UART 115200 ",12))return s;
+            if(!strncmp(s,"I2C D",5)||!strncmp(s,"UART 115200 ",12)||!strncmp(s,"D0 ",3))return s;
         }
     }
     return "";
@@ -168,6 +168,35 @@ static void test_uart_screen(lv_display_t *d,lv_obj_t *logic,lv_obj_t *footer)
     puts("PASS: UART display on D1, channel change on the held frame, text/hex, I2C restoration");
 }
 
+static void test_pwm_screen(lv_display_t *d,lv_obj_t *logic)
+{
+    static uint8_t signal[55296];
+    click(54,381);
+    color(d,14,367,0x235c55);
+    caption(lv_obj_get_child(logic,3),"I2C OFF");
+    for(unsigned i=0;i<sizeof signal;++i)
+        signal[i]=(i%1000<250) | 2u*((i+231)%1000<750);
+    click(695,445);scope_ui_preview_logic(signal,sizeof signal);
+    const char expected[]="D0 1000 Hz / 250 us / 25.0%   |   D1 1000 Hz / 750 us / 75.0%";
+    assert(!strcmp(result(logic),expected));
+    const lv_font_t *font=&lv_font_montserrat_20;
+    lv_point_t size; lv_text_get_size(&size,expected,font,0,0,2000,LV_TEXT_FLAG_NONE);
+    assert(size.x<687);
+    save(d,"digital-pwm.ppm");
+    for(unsigned i=0;i<sizeof signal;++i)
+        signal[i]=((i+19001)%20000<1500);
+    click(695,445);scope_ui_preview_logic(signal,sizeof signal);
+    const char slow[]="D0 50 Hz / 1.50 ms / 7.5%   |   D1 low in frame";
+    assert(!strcmp(result(logic),slow));
+    click(100,445);assert(!strcmp(result(logic),slow));
+    click(695,445);scope_ui_preview_logic(signal,4096);
+    assert(strstr(result(logic),"1.50 ms (width only)"));
+    click(490,26);
+    color(d,14,367,0x263545);
+    assert(strstr(result(logic),"UART 115200"));
+    puts("PASS: PWM screen, 25%/75%, 50 Hz, zoom independence, width only, decoder switch");
+}
+
 int main(void)
 {
     const uint32_t base=0x263545, down=0x385979, active=0x235c55;
@@ -220,6 +249,7 @@ int main(void)
     save(d,"digital-active.ppm");
     check_mapping(d,logic,footer);
     test_uart_screen(d,logic,footer);
+    test_pwm_screen(d,logic);
     click(40,26);
     assert(lv_screen_active()==scope);
     click(40,26);

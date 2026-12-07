@@ -1,6 +1,7 @@
 #include <string.h>
 #include "i2c_decode.h"
 #include "uart_decode.h"
+#include "pwm_measure.h"
 #include "scope_ui.h"
 #include "menu_art.h"
 #include "scope_sim.h"
@@ -202,7 +203,8 @@ static const unsigned logic_divs[]={10,20,50,100,200,500,1000,2000,3000,5000};
 enum { LOGIC_DEFAULT_SCALE=5 };
 #define LOGIC_TIME_COUNT (sizeof logic_divs / sizeof *logic_divs)
 static unsigned lscale_index=LOGIC_DEFAULT_SCALE;
-static bool logic_i2c=false, logic_uart=false;
+static bool logic_i2c=false, logic_uart=false, logic_pwm=false;
+static lv_obj_t *lpwm;
 static unsigned logic_uart_lane;
 static lv_obj_t *luart_toggle;
 static bool logic_i2c_swap=false; /* Session only; default is D0=SCL. */
@@ -268,6 +270,30 @@ static void logic_exit(void) {logic_run.accept=false;}
 static unsigned preview_requests;
 #endif
 
+static void pwm_label(char *dst,size_t cap,unsigned ch,const pwm_measure_t *m)
+{
+    if(m->kind==PWM_NONE || m->kind==PWM_LOW || m->kind==PWM_HIGH || m->kind==PWM_PARTIAL){
+        snprintf(dst,cap,"D%u %s",ch,m->kind==PWM_NONE?"waiting":
+                 m->kind==PWM_LOW?"low in frame":m->kind==PWM_HIGH?"high in frame":"partial");
+        return;
+    }
+    const bool full=m->kind==PWM_PERIOD;
+    const unsigned n=full?m->cycles:m->pulses;
+    const uint64_t high=full?m->high_sum:m->pulse_sum;
+    const uint64_t denom=(uint64_t)n*LOGIC_VIEW_NOMINAL_RATE;
+    const unsigned us=(unsigned)((high*1000000+denom/2)/denom);
+    char width[24];
+    if(us<1000) snprintf(width,sizeof width,"%u us",us);
+    else {
+        const unsigned cms=(us+5)/10;
+        snprintf(width,sizeof width,"%u.%02u ms",cms/100,cms%100);
+    }
+    if(!full) {snprintf(dst,cap,"D%u %s (width only)",ch,width);return;}
+    const unsigned hz=(unsigned)(((uint64_t)n*LOGIC_VIEW_NOMINAL_RATE+m->period_sum/2)/m->period_sum);
+    const unsigned duty=(unsigned)((1000*m->high_sum+m->period_sum/2)/m->period_sum);
+    snprintf(dst,cap,"D%u %u Hz / %s / %u.%u%%",ch,hz,width,duty/10,duty%10);
+}
+
 static void logic_render(void)
 {
     const unsigned div=logic_divs[lscale_index], span=div*SCOPE_HDIVS;
@@ -310,6 +336,7 @@ static void logic_render(void)
     button_active(lv_obj_get_parent(li2c_toggle),logic_i2c);
     lv_label_set_text(luart_toggle,logic_uart?"UART ON":"UART OFF");
     button_active(lv_obj_get_parent(luart_toggle),logic_uart);
+    button_active(lpwm,logic_pwm);
     const bool decoding=logic_i2c||logic_uart;
     lv_obj_t *map_button=lv_obj_get_parent(li2c_map);
     if(decoding==lv_obj_has_state(map_button,LV_STATE_DISABLED)) {
@@ -339,6 +366,14 @@ static void logic_render(void)
         if(!summary.events)
             snprintf(summary.line+summary.used,sizeof summary.line-summary.used,"%s",valid?"no synced bytes":"waiting");
         lv_label_set_text(li2c_result,summary.line);
+        lv_obj_remove_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
+    }else if(logic_pwm){
+        char ch0[48],ch1[48],out[104];
+        const pwm_measure_t a=pwm_measure(logic_frame.raw,valid?logic_frame.count:0,0),
+                            b=pwm_measure(logic_frame.raw,valid?logic_frame.count:0,1);
+        pwm_label(ch0,sizeof ch0,0,&a);pwm_label(ch1,sizeof ch1,1,&b);
+        snprintf(out,sizeof out,"%s   |   %s",ch0,ch1);
+        lv_label_set_text(li2c_result,out);
         lv_obj_remove_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
     }else lv_obj_add_flag(li2c_result,LV_OBJ_FLAG_HIDDEN);
     const char *run=logic_run.running?"RUN":"HOLD";
@@ -382,7 +417,7 @@ static void logic_request(void)
 {
     if(logic_run.pending)return;
 #if !defined(SCOPE_PREVIEW) && CONFIG_SCOPE_JP1_BENCH
-    const uint32_t request=logic_divs[lscale_index]==5000?8:5;
+    const uint32_t request=(logic_pwm||logic_divs[lscale_index]==5000)?8:5;
     if(tx_task && logic_queue && xTaskNotify(tx_task,request,eSetValueWithoutOverwrite)==pdPASS)
         logic_scheduler_begin(&logic_run);
 #else
@@ -408,9 +443,13 @@ static void logic_controls(lv_event_t *e)
         else logic_request();
         break;
     case 4: logic_trigger=!logic_trigger;break;
-    case 5: logic_i2c=!logic_i2c;if(logic_i2c) logic_uart=false;break;
+    case 5: logic_i2c=!logic_i2c;if(logic_i2c) {logic_uart=false;logic_pwm=false;}break;
     case 6: if(logic_uart) logic_uart_lane^=1u;else if(logic_i2c) logic_i2c_swap=!logic_i2c_swap;break;
-    case 7: logic_uart=!logic_uart;if(logic_uart) logic_i2c=false;break;
+    case 7: logic_uart=!logic_uart;if(logic_uart) {logic_i2c=false;logic_pwm=false;}break;
+    case 8:
+        logic_pwm=!logic_pwm;
+        if(logic_pwm) {logic_i2c=false;logic_uart=false;}
+        break;
     }
     logic_render();
 }
@@ -741,11 +780,12 @@ static void logic_screen(void)
         const int x=65+scope_grid_x(2*i,scope_div_us[3],PLOT_W);
         lv_obj_set_pos(l,x-(i==0?0:i==L_TICKS-1?98:49),336);
     }
-    lstatus=label(s,"",0xa6c9d8);lv_obj_set_pos(lstatus,65,361);
-    li2c_result=label(s,"",0xe4f6ff);lv_obj_set_pos(li2c_result,65,385);
-    lv_obj_set_size(li2c_result,730,24);
+    lstatus=label(s,"",0xa6c9d8);lv_obj_set_pos(lstatus,108,360);
+    li2c_result=label(s,"",0xe4f6ff);lv_obj_set_pos(li2c_result,108,385);
+    lv_obj_set_size(li2c_result,687,24);
     lv_label_set_long_mode(li2c_result,LV_LABEL_LONG_MODE_DOTS);
 
+    lpwm=button(s,7,360,91,44,"PWM",logic_controls,8);
     lv_obj_t *footer=rect(s,0,410,W,70,0x15263e);
     const char *names[]={"TIME-","TIME+",NULL,"SINGLE"};
     for(unsigned i=0;i<4;i++) {
