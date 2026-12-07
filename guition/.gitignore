@@ -1,0 +1,12 @@
+.work/
+**/build/
+**/sdkconfig.old
+*.flash
+*.efuse
+*.elf
+*.map
+*.bin
+*.log
+*.ppm
+backups/
+__pycache__/

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+case "${1:-}" in
+  check)
+    mkdir -p .work
+    cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main -c scope/main/i2c_decode.c -o .work/i2c_decode.o
+    cc -std=c11 -O2 -Wall -Wextra -Werror -I scope/main scope/test_i2c.c .work/i2c_decode.o -o .work/test_i2c
+    c++ -std=c++17 -O2 -Wall -Wextra -Werror -I scope/main generator/check_fixture.cpp .work/i2c_decode.o -o .work/check_fixture
+    .work/test_i2c
+    .work/check_fixture
+    cmake -S scope/preview -B .work/preview -G Ninja
+    cmake --build .work/preview --parallel 6
+    mkdir -p .work/screens
+    (cd .work/screens && ../preview/scope_preview)
+    ;;
+  build)
+    : "${IDF_PATH:?Активируйте проверенную версию ESP-IDF с помощью export.sh}"
+    mkdir -p .work/firmware
+    cp scope/sdkconfig .work/firmware/sdkconfig
+    IDF_COMPONENT_MANAGER=0 idf.py -C "$PWD/scope" -B "$PWD/.work/firmware" -D "SDKCONFIG=$PWD/.work/firmware/sdkconfig" build
+    ;;
+  *)
+    printf 'Использование: ./run check | ./run build\n' >&2
+    exit 2
+    ;;
+esac

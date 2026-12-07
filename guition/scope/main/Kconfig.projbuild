@@ -1,0 +1,5 @@
+config SCOPE_JP1_BENCH
+    bool "Show manual JP1 bench controls in Settings"
+    default n
+    help
+        Separate bench image only. No acquisition starts automatically.
